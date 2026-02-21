@@ -145,6 +145,31 @@ export async function updateSession(
   return (await getSession(id))!;
 }
 
+/**
+ * Save an assistant message with prompt snapshot and token data.
+ */
+export async function saveAssistantMessage(
+  sessionId: string,
+  content: string,
+  opts: {
+    systemPrompt?: string;
+    developerPrompt?: string;
+    inputTokens?: number;
+    outputTokens?: number;
+  } = {},
+): Promise<void> {
+  const db = getDb();
+  await db.insert(messages).values({
+    sessionId,
+    role: "assistant",
+    content,
+    systemPrompt: opts.systemPrompt ?? null,
+    developerPrompt: opts.developerPrompt ?? null,
+    inputTokens: opts.inputTokens ?? null,
+    outputTokens: opts.outputTokens ?? null,
+  });
+}
+
 export async function addTokenUsage(
   id: string,
   turnUsage: TokenUsage,

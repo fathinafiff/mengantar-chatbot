@@ -9,6 +9,7 @@ import {
   vector,
   jsonb,
   boolean,
+  serial,
   bigint,
 } from "drizzle-orm/pg-core";
 import { relations } from "drizzle-orm";
@@ -118,6 +119,12 @@ export const messages = pgTable(
       .notNull(),
     role: varchar("role", { length: 20 }).notNull(),
     content: text("content").notNull(),
+    // Per-message token tracking (only set for assistant messages)
+    inputTokens: integer("input_tokens"),
+    outputTokens: integer("output_tokens"),
+    // Prompt snapshot (what was sent to the model for this response)
+    systemPrompt: text("system_prompt"),
+    developerPrompt: text("developer_prompt"),
     createdAt: timestamp("created_at").defaultNow().notNull(),
   },
   (table) => [

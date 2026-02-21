@@ -1,18 +1,31 @@
 # ERHA Acneact AI Sales Chatbot
 
-AI-powered sales chatbot for ERHA Acneact skincare. Built with Next.js, OpenAI (Vercel AI SDK), PostgreSQL + pgvector for RAG, and a deterministic 7-stage sales flow.
+An AI-powered sales chatbot that guides skincare conversations through a 7-stage sales flow. The AI generates natural, empathetic responses — but all conversation state (stage transitions, intent scoring, skin profiling) is controlled deterministically by code. The AI never decides what stage it's in.
+
+Built with Next.js 16, OpenAI gpt-4o-mini, PostgreSQL + pgvector, and Drizzle ORM.
+
+---
 
 ## Quick Start
 
 ```bash
+# 1. Install dependencies
 bun install
-cp .env.example .env.local   # set OPENAI_API_KEY + DATABASE_URL
 
-docker compose up -d          # PostgreSQL + pgvector
-bun run db:push               # push schema
-bun run dev                   # start dev server
+# 2. Set environment variables
+cp .env.example .env.local
+# Edit .env.local — set OPENAI_API_KEY and DATABASE_URL
 
-# Seed product + knowledge
+# 3. Start PostgreSQL with pgvector
+docker compose up -d
+
+# 4. Push database schema
+bun run db:push
+
+# 5. Start the dev server
+bun run dev
+
+# 6. Seed ERHA product data + knowledge documents
 curl -X POST http://localhost:3000/api/knowledge/seed
 ```
 
@@ -20,212 +33,327 @@ curl -X POST http://localhost:3000/api/knowledge/seed
 
 ## Tech Stack
 
-| Layer         | Technology                                |
-| ------------- | ----------------------------------------- |
-| Framework     | Next.js 16 (App Router)                   |
-| AI Model      | OpenAI gpt-4o-mini via Vercel AI SDK v6   |
-| Embeddings    | OpenAI text-embedding-3-small (1536 dims) |
-| Database      | PostgreSQL 16 + pgvector                  |
-| ORM           | Drizzle ORM                               |
-| Session Store | PostgreSQL (sessions + messages tables)   |
-| Validation    | Zod                                       |
-| Logging       | Pino (structured JSON)                    |
-| Icons         | Lucide React                              |
-| Styling       | TailwindCSS v4                            |
+| Layer      | Technology                           | Version   |
+| ---------- | ------------------------------------ | --------- |
+| Framework  | Next.js (App Router)                 | 16.1.6    |
+| AI         | OpenAI gpt-4o-mini via Vercel AI SDK | ai 6.x    |
+| Embeddings | OpenAI text-embedding-3-small        | 1536 dims |
+| Database   | PostgreSQL + pgvector                | 16        |
+| ORM        | Drizzle ORM                          | 0.45.x    |
+| Validation | Zod                                  | 4.x       |
+| Logging    | Pino (structured JSON)               | 10.x      |
+| Icons      | Lucide React                         | 0.575.x   |
+| Styling    | TailwindCSS                          | 4.x       |
+| Runtime    | Bun                                  | —         |
 
 ---
 
-## How It Works
+## How the Chat API Works
 
-### System Architecture
+Every time a user sends a message, `POST /api/chat` runs this pipeline:
 
 ```
-User Message
+User message arrives
     │
     ▼
-┌──────────────────────────────────────────────────┐
-│  1. Zod Validation         (request body)        │
-│  2. Input Sanitization     (prompt injection)    │
-│  3. Circuit Breaker        (prevent cascade)     │
-│  4. Intent Scoring         (keyword-based)       │
-│  5. Skin Profile Detection (keyword-based)       │
-│  6. Pain Point Extraction  (keyword-based)       │
-│  7. Objection Extraction   (keyword-based)       │
-│  8. Stage Transition       (deterministic rules) │
-│  9. Load Products          (from products table) │
-│ 10. RAG Retrieval          (pgvector similarity) │
-│ 11. Sliding Window         (last 6 msgs + sum)   │
-│ 12. Build Prompt           (products + RAG)      │
-│ 13. Call OpenAI            (streaming via AI SDK)│
-│ 14. Guardrail Check        (post-process output) │
-│ 15. Update Session         (save to PostgreSQL)  │
-│ 16. Stream to Client       (SSE with metadata)   │
-└──────────────────────────────────────────────────┘
+1. Zod validation           → reject invalid request (400)
+2. Input sanitization        → max 800 chars, block prompt injection
+3. Load session from DB      → get or create session in PostgreSQL
+4. Circuit breaker check     → if 2+ consecutive errors, return fallback
+5. Save user message to DB   → INSERT into messages table
+6. Intent scoring            → regex keywords → update intent_score (0–100)
+7. Skin profile detection    → regex → set oily/acne/sensitive/combo/unknown
+8. Pain point extraction     → regex → append to pain_points[]
+9. Objection extraction      → regex → append to objections[]
+10. Stage transition         → deterministic rules based on scores/counts
+11. Load all products        → SELECT * FROM products (source of truth)
+12. RAG retrieval            → embed query → cosine search → top 5 chunks
+13. Sliding window           → if >6 messages, summarize old + keep recent
+14. Build system prompt      → inject products data + RAG context
+15. Build developer prompt   → inject stage, scores, profile, instructions
+16. Call OpenAI (streaming)  → gpt-4o-mini, 280 max tokens, temp 0.4
+17. Guardrail check          → scan output for violations → regenerate if bad
+18. Save assistant message   → INSERT into messages table
+19. Update session state     → persist stage, scores, usage to DB
+20. Stream to client         → SSE with content chunks + metadata
 ```
 
-### Core Principle: Deterministic Flow Control
+### Key Design Decision: The AI Never Controls State
 
-The LLM **never** decides what stage the conversation is in. All conversation flow is controlled by code — the model only generates text within the boundaries set by the current stage.
+All of these are determined by **code, not the AI**:
+
+- Which **stage** the conversation is in (determined by `determineNextStage()` in `stages.ts`)
+- The **intent score** (determined by regex keyword matching in `scorer.ts`)
+- The **skin profile** (detected by regex in `scorer.ts`)
+- **Pain points and objections** (extracted by regex in `scorer.ts`)
+- Whether to **inject a testimonial** (decided by `shouldInjectTestimoni()` in `controller.ts`)
+
+The AI only receives these values as context and generates text accordingly. It cannot modify them.
 
 ---
 
 ## Database Schema
 
-```
-┌──────────────┐      ┌───────────────────┐      ┌─────────────────────┐
-│  products     │      │ knowledge_documents│      │  knowledge_chunks   │
-├──────────────┤      ├───────────────────┤      ├─────────────────────┤
-│ id (PK)      │◄────┤│ id (PK)           │◄────┤│ id (PK)             │
-│ name          │     ││ product_id (FK?)   │     ││ document_id (FK)    │
-│ price         │     ││ title              │     ││ content             │
-│ category      │     ││ type               │     ││ embedding (vec1536) │
-│ description   │     ││ content            │     ││ chunk_index         │
-│ packaging     │     │└───────────────────┘     │└─────────────────────┘
-│ bpom          │
-│ halal_mui     │      ┌───────────────────┐      ┌─────────────────────┐
-│ key_ingredients│     │    sessions        │      │    messages          │
-│ benefits      │     ├───────────────────┤      ├─────────────────────┤
-│ usage         │     │ id (PK, uuid)     │◄────┤│ id (PK)             │
-└──────────────┘      │ stage, intent_score│     ││ session_id (FK)     │
-                      │ skin_profile       │     ││ role                │
-                      │ pain_points (json) │     ││ content             │
-                      │ turn_count, etc.   │     │└─────────────────────┘
-                      └───────────────────┘
-```
+The application uses 5 PostgreSQL tables:
 
-### Two-Layer Knowledge Architecture
+### `products` — Structured Product Data (Source of Truth)
 
-The AI receives **two separate knowledge sources** each turn:
+Stores the factual, frequently-updated product information: price, BPOM number, ingredients, packaging, etc. Queried on **every chat turn** and injected directly into the system prompt.
 
-| Layer                              | Source Table                 | Contains                                      | Updated By                 |
-| ---------------------------------- | ---------------------------- | --------------------------------------------- | -------------------------- |
-| **DATA PRODUK** (source of truth)  | `products`                   | Price, BPOM, packaging, ingredients, benefits | Edit product row → instant |
-| **KNOWLEDGE BASE** (supplementary) | `knowledge_chunks` (via RAG) | Testimonials, tips, articles                  | Add/edit docs → re-embed   |
+| Column            | Type         | Description                   |
+| ----------------- | ------------ | ----------------------------- |
+| `id`              | uuid PK      | Auto-generated                |
+| `name`            | varchar(255) | Full product name             |
+| `short_name`      | varchar(100) | Short name for display        |
+| `price`           | varchar(50)  | Price text (e.g. "Rp110.900") |
+| `price_number`    | integer      | Numeric price for comparisons |
+| `category`        | varchar(100) | Product category              |
+| `description`     | text         | Product description           |
+| `packaging`       | varchar(100) | Net weight / packaging info   |
+| `bpom`            | varchar(50)  | BPOM registration number      |
+| `halal_mui`       | varchar(50)  | Halal MUI certificate number  |
+| `key_ingredients` | jsonb        | Array of key ingredient names |
+| `benefits`        | jsonb        | Array of product benefits     |
+| `usage`           | jsonb        | Array of usage steps          |
 
-**Why?** If you update the price in the `products` table, the AI uses the new price immediately. No need to re-embed knowledge documents.
+### `knowledge_documents` — RAG Source Documents
+
+Stores supplementary knowledge: testimonials, tips, articles. Each document is linked to a product (optional) and automatically chunked + embedded.
+
+| Column       | Type                          |
+| ------------ | ----------------------------- |
+| `id`         | uuid PK                       |
+| `product_id` | uuid FK → products (nullable) |
+| `title`      | varchar(255)                  |
+| `type`       | "product" or "article"        |
+| `content`    | text (original full content)  |
+
+### `knowledge_chunks` — Vector Embeddings for RAG
+
+Each document is split into chunks (~500 chars) and each chunk is embedded using OpenAI `text-embedding-3-small`. Used for cosine similarity search via pgvector.
+
+| Column        | Type                          |
+| ------------- | ----------------------------- |
+| `id`          | uuid PK                       |
+| `document_id` | uuid FK → knowledge_documents |
+| `content`     | text (chunk text)             |
+| `embedding`   | vector(1536)                  |
+| `chunk_index` | integer                       |
+
+### `sessions` — Chat Sessions
+
+Stores all conversation state. Replaces the previous Redis/in-memory session store.
+
+| Column                | Type    | Description                                |
+| --------------------- | ------- | ------------------------------------------ |
+| `id`                  | uuid PK | Client-generated session UUID              |
+| `stage`               | varchar | Current sales stage (sapa→penutup)         |
+| `intent_score`        | integer | 0–100, how ready to buy                    |
+| `skin_profile`        | varchar | oily, acne, sensitive, combo, unknown      |
+| `pain_points`         | jsonb   | Array of detected pain points              |
+| `objections`          | jsonb   | Array of detected objections               |
+| `summary`             | text    | Sliding window summary of older messages   |
+| `turn_count`          | integer | Number of user-assistant exchanges         |
+| `total_tokens`        | integer | Cumulative token usage                     |
+| `last_turn_usage`     | jsonb   | { inputTokens, outputTokens, totalTokens } |
+| `session_usage_total` | jsonb   | Cumulative token usage breakdown           |
+| `error_count`         | integer | Circuit breaker error counter              |
+| `circuit_open`        | boolean | Whether circuit breaker is tripped         |
+
+### `messages` — Individual Chat Messages
+
+Each message is stored as a separate row, not as a JSON blob in the session. Ordered by `created_at`.
+
+| Column       | Type                  |
+| ------------ | --------------------- |
+| `id`         | uuid PK               |
+| `session_id` | uuid FK → sessions    |
+| `role`       | "user" or "assistant" |
+| `content`    | text                  |
+| `created_at` | timestamp             |
 
 ---
 
-## RAG Knowledge Retrieval
+## Two-Layer Knowledge Architecture
 
-RAG is used for **supplementary knowledge** (testimonials, tips, articles) — NOT for structured product facts:
+The AI receives **two separate knowledge sources** in every prompt:
+
+### Layer 1: DATA PRODUK (from `products` table)
+
+Injected as structured text. This is the **single source of truth** for facts like price, BPOM, ingredients, packaging. If you update the price in the products table, the AI immediately uses the new price — no re-embedding needed.
 
 ```
-User: "kulitku berminyak dan sering jerawatan"
-    │
-    ▼
-┌─────────────────────┐
-│  Embed query         │ → text-embedding-3-small → [0.023, -0.041, ...]
-│  (1536 dimensions)   │
-└──────────┬──────────┘
-           │
-           ▼
-┌─────────────────────┐
-│  pgvector cosine     │ → SELECT ... ORDER BY embedding <=> query_vector
-│  similarity search   │ → Returns top 5 most relevant chunks
-└──────────┬──────────┘
-           │
-           ▼
-┌─────────────────────┐
-│  Inject into prompt  │ → supplements the structured product data
-│  as KNOWLEDGE BASE   │
-└─────────────────────┘
+DATA PRODUK (SUMBER KEBENARAN):
+============================================
+PRODUK: ERHA Acneact Acne Cleanser Scrub Beta Plus (ACSBP)
+Harga: Rp110.900
+Kemasan: 60 g
+BPOM: NA18201202832
+Kandungan Utama: BHA, Sulphur, Biodegradable Sphere Scrub
+Manfaat:
+- Menghambat bakteri penyebab jerawat
+- Scrub lembut biodegradable
+...
+```
+
+### Layer 2: KNOWLEDGE BASE TAMBAHAN (from RAG / pgvector)
+
+Retrieved via cosine similarity search. Contains supplementary knowledge that doesn't need real-time updates: testimonials, usage tips, detailed benefit explanations, articles.
+
+```
+KNOWLEDGE BASE TAMBAHAN (artikel, testimoni, tips):
+============================================
+Amanda — Kulit berjerawat meradang:
+"Calming, bantu redain jerawat meradang..."
+
+Tips: Gunakan rutin pagi dan malam...
+```
+
+### Why Two Layers?
+
+| Problem                               | Solution                                         |
+| ------------------------------------- | ------------------------------------------------ |
+| Price changes frequently              | → comes from `products` table, instant update    |
+| Testimonials don't change             | → embedded in vectorDB, retrieved via RAG        |
+| BPOM/regulatory info must be accurate | → structured in `products`, not buried in chunks |
+| New articles added over time          | → add via Knowledge Base UI, auto-embedded       |
+
+---
+
+## RAG Pipeline
+
+Used for supplementary knowledge retrieval (testimonials, tips, articles):
+
+1. **Chunking** — `ingest.ts` splits text into ~500 char chunks by paragraph boundaries, with sentence-level fallback
+2. **Embedding** — `embeddings.ts` calls OpenAI `text-embedding-3-small` to generate 1536-dim vectors, batched
+3. **Storage** — chunks + embeddings stored in `knowledge_chunks` table with pgvector
+4. **Retrieval** — `retriever.ts` embeds the user's query, runs cosine similarity (`<=>`) against all chunks, returns top 5
+
+```sql
+SELECT content, 1 - (embedding <=> $queryVector) as similarity
+FROM knowledge_chunks
+ORDER BY embedding <=> $queryVector
+LIMIT 5
 ```
 
 ---
 
 ## Sliding Window (Token Optimization)
 
+To prevent token costs from growing with conversation length, messages are windowed.
+
+**When messages ≤ 6**: all messages are sent directly to the model — no summarization happens.
+
+**When messages > 6**: the sliding window kicks in:
+
+1. **Split** — older messages (everything before the last 6) are separated from the recent 6
+2. **Summarize** — each older message is truncated to 100 chars and joined: `"User: kulitku berminyak... | AI: Wah, pasti frustasi ya..."`
+3. **Truncate** — the summary string is capped at 300 characters total
+4. **Save** — the summary is persisted to `sessions.summary` in the database
+5. **Inject** — the summary is sent as the first message: `[Konteks sebelumnya: ...]`, followed by the 6 most recent messages
+
 ```
-Messages ≤ 6:  Send all messages directly
-Messages > 6:  Summarize older messages + send recent window
+                          Messages ≤ 6
+system + developer + [msg1, msg2, msg3, msg4, msg5, msg6]
+
+                          Messages > 6
+system + developer + [summary of msg1..N] + [msg(N+1), ..., msg(N+6)]
 ```
 
-| Approach                   | Turn 10 Input Tokens   |
-| -------------------------- | ---------------------- |
-| **Without** sliding window | ~3,000+ tokens (grows) |
-| **With** sliding window    | ~1,200 tokens (flat)   |
-| **Combined with RAG**      | **~60% reduction**     |
+> **Note:** The summary is a simple text truncation, NOT an LLM-generated summary. This means zero extra API cost, but the trade-off is lower context quality for very long conversations. This is a potential area for improvement — using an LLM to summarize would retain more meaning but costs an extra API call per turn.
 
 ---
 
 ## The 7-Stage Sales Flow
 
-| #   | Stage          | AI Behavior                                         |
-| --- | -------------- | --------------------------------------------------- |
-| 1   | **Sapa**       | Warm greeting, empathy. No selling.                 |
-| 2   | **Pembukaan**  | Respond with empathy. Ask more details.             |
-| 3   | **Konsultasi** | Listen, dig pain points. Explain product naturally. |
-| 4   | **Testimoni**  | Share relevant testimonial naturally.               |
-| 5   | **Promo**      | Encourage gently, reinforce benefits.               |
-| 6   | **Closing**    | Recap + soft call-to-action.                        |
-| 7   | **Penutup**    | Thank user, leave door open.                        |
+Stages are defined in `stages.ts`. Each stage has specific AI behavior instructions defined in `templates.ts`.
 
-### Stage Transitions
+| #   | Stage          | What the AI Does                                              | Moves to Next When                                                                           |
+| --- | -------------- | ------------------------------------------------------------- | -------------------------------------------------------------------------------------------- |
+| 1   | **Sapa**       | Warm greeting, show empathy. No selling.                      | Always → pembukaan                                                                           |
+| 2   | **Pembukaan**  | Empathize with user's story. Ask details. No product mention. | Always → konsultasi                                                                          |
+| 3   | **Konsultasi** | Listen, dig pain points. Explain product naturally.           | intent ≥ 60 → closing, intent ≥ 40 + pain points → promo, turn ≥ 3 + pain points → testimoni |
+| 4   | **Testimoni**  | Share relevant testimonial. Ask opinion.                      | intent ≥ 60 → closing, intent ≥ 40 → promo, else → konsultasi                                |
+| 5   | **Promo**      | Reinforce benefits. Suggest buying. No fake discounts.        | intent ≥ 60 → closing                                                                        |
+| 6   | **Closing**    | Recap + soft CTA with choices. Don't pressure.                | intent ≥ 90 or turn > 2 → penutup                                                            |
+| 7   | **Penutup**    | Thank user, remind usage, leave door open.                    | Terminal                                                                                     |
 
-```
-sapa ──► pembukaan ──► konsultasi ◄──┐
-                            │         │
-                            ├── intent≥60 ──► closing ──► penutup
-                            ├── intent≥40 ──► promo ─────┘
-                            └── testimoni ───────────────┘
-```
+### Testimonial Selection
 
-### Developer Prompt (per turn)
+When the system decides to inject a testimonial (`controller.ts`), it picks the most relevant one based on keyword matching between the user's pain points and predefined testimonial tags:
 
-```
-CONTEXT PERCAKAPAN SAAT INI:
-- Stage: Konsultasi (3/7)
-- Intent Score: 45/100
-- Skin Profile: oily
-- Pain Points: jerawat meradang, minyak berlebih
-- Turn ke-: 4
-
-INSTRUKSI STAGE "KONSULTASI":
-Dengarkan keluhan user, gali pain points...
-```
+- **Amanda**: jerawat meradang, kemerahan, redness, inflamasi
+- **Silmi**: acne prone, sering jerawatan, berulang, pemakaian lama
 
 ---
 
 ## Intent Scoring
 
-Keyword-based, deterministic. Never decided by the AI.
+Fully deterministic, regex-based. Defined in `scorer.ts`. The AI has zero control over this.
 
-| User Says                         | Score Change    |
-| --------------------------------- | --------------- |
-| "mau beli", "order", "checkout"   | → Set to **90** |
-| "harga", "berapa", "beli di mana" | + **30**        |
-| "capek", "frustrasi", "udah coba" | + **20**        |
-| "cocok", "kulit berminyak"        | + **15**        |
-| "iritasi", "takut scrub"          | + **10**        |
+| User Keywords                                                      | Effect        |
+| ------------------------------------------------------------------ | ------------- |
+| "mau beli", "order", "checkout", "bayar", "beli sekarang", "pesan" | **Set to 90** |
+| "harga", "berapa", "price", "beli di mana", "link beli", "ongkir"  | **+30**       |
+| "capek", "frustrasi", "udah coba", "ga cocok", "putus asa"         | **+20**       |
+| "cocok", "kulit berminyak", "oily", "acne prone", "sensitif"       | **+15**       |
+| "iritasi", "takut", "scrub kasar", "perih", "efek samping"         | **+10**       |
+
+Score is capped at 100.
 
 ---
 
 ## Guardrails
 
-Post-processing on every AI response:
+Every AI response is scanned by `guardrails.ts` before being sent to the user. If a violation is detected, the model is asked to regenerate. If it fails twice, a safe fallback response is used.
 
-| Rule                | Blocks                                |
-| ------------------- | ------------------------------------- |
-| No discount claims  | "diskon", "gratis ongkir", "cashback" |
-| No medical claims   | "menyembuhkan", "mengobati"           |
-| No instant results  | "langsung hilang", "seketika"         |
-| No fabricated stats | Percentages not in knowledge          |
+| Rule                       | Blocked Patterns                                            |
+| -------------------------- | ----------------------------------------------------------- |
+| No discount/promo claims   | diskon, gratis ongkir, cashback, voucher, kupon             |
+| No medical claims          | menyembuhkan, mengobati, obat, dijamin hilang, pasti sembuh |
+| No instant result promises | langsung hilang, seketika, dalam 1 hari, 3 hari bersih      |
+| No fabricated statistics   | Any XX% pattern not in product knowledge                    |
+
+---
+
+## Circuit Breaker
+
+If OpenAI returns errors 2 times consecutively within a 2-minute window, the circuit opens and all requests receive a friendly fallback message for 1 minute. After cooldown, the circuit resets automatically.
+
+---
+
+## Knowledge Base UI
+
+The app has two tabs:
+
+### Live Chat Tab
+
+- Chat interface with streaming responses
+- Quick reply buttons for common questions
+- Debug panel showing stage, intent score, skin profile, token usage
+
+### Knowledge Base Tab
+
+Two sections:
+
+**📦 Products** — add/view products with structured fields. Each product card expands to show linked knowledge documents.
+
+**📄 Articles & Knowledge** — add standalone articles or documents linked to a specific product. Each document is automatically chunked and embedded when added.
 
 ---
 
 ## API Endpoints
 
-| Method   | Endpoint              | Description                          |
-| -------- | --------------------- | ------------------------------------ |
-| `POST`   | `/api/chat`           | Chat (streaming + RAG + products)    |
-| `GET`    | `/api/products`       | List all products                    |
-| `POST`   | `/api/products`       | Create product                       |
-| `GET`    | `/api/knowledge`      | List documents (with product links)  |
-| `POST`   | `/api/knowledge`      | Create document (auto chunk + embed) |
-| `GET`    | `/api/knowledge/:id`  | Get document with chunks             |
-| `DELETE` | `/api/knowledge/:id`  | Delete document + chunks             |
-| `POST`   | `/api/knowledge/seed` | Seed ERHA product + knowledge        |
+| Method   | Endpoint              | Description                                    |
+| -------- | --------------------- | ---------------------------------------------- |
+| `POST`   | `/api/chat`           | Send a chat message (streaming SSE response)   |
+| `GET`    | `/api/products`       | List all products                              |
+| `POST`   | `/api/products`       | Create a new product                           |
+| `GET`    | `/api/knowledge`      | List all knowledge documents with chunk counts |
+| `POST`   | `/api/knowledge`      | Create document (auto-chunked and embedded)    |
+| `GET`    | `/api/knowledge/:id`  | Get single document with its chunks            |
+| `DELETE` | `/api/knowledge/:id`  | Delete document and all its chunks             |
+| `POST`   | `/api/knowledge/seed` | Seed ERHA product + supplementary documents    |
 
 ---
 
@@ -235,107 +363,134 @@ Post-processing on every AI response:
 src/
 ├── app/
 │   ├── api/
-│   │   ├── chat/route.ts           ← Chat API (products + RAG + sliding window)
-│   │   ├── products/route.ts       ← GET/POST products
+│   │   ├── chat/route.ts            ← Main chat endpoint (streaming SSE)
+│   │   ├── products/route.ts        ← Products CRUD API
 │   │   └── knowledge/
-│   │       ├── route.ts            ← GET/POST documents
-│   │       ├── [id]/route.ts       ← GET/DELETE single document
-│   │       └── seed/route.ts       ← Seed product + knowledge
-│   ├── globals.css
-│   ├── layout.tsx
-│   └── page.tsx                    ← Tab switcher (Chat / Knowledge)
+│   │       ├── route.ts             ← Documents list + create
+│   │       ├── [id]/route.ts        ← Single document get + delete
+│   │       └── seed/route.ts        ← Seed initial product + knowledge
+│   ├── globals.css                  ← All styles (design tokens, components)
+│   ├── layout.tsx                   ← Root layout with Inter font
+│   └── page.tsx                     ← Tab switcher (Live Chat / Knowledge Base)
+│
 ├── components/
-│   ├── ChatArea.tsx
-│   ├── ChatMessage.tsx
-│   ├── DebugPanel.tsx
-│   ├── Header.tsx                  ← Tab navigation
-│   ├── KnowledgePanel.tsx          ← Products + Documents UI
-│   ├── QuickReplies.tsx
-│   └── TypingIndicator.tsx
+│   ├── Header.tsx                   ← App header with tab navigation
+│   ├── ChatArea.tsx                 ← Chat messages + input + history
+│   ├── ChatMessage.tsx              ← Single message bubble (user/ai)
+│   ├── TypingIndicator.tsx          ← Animated typing dots
+│   ├── QuickReplies.tsx             ← Quick reply suggestion buttons
+│   ├── DebugPanel.tsx               ← Stage/score/token debug sidebar
+│   └── KnowledgePanel.tsx           ← Products + documents management UI
+│
 ├── lib/
 │   ├── db/
-│   │   ├── index.ts                ← Drizzle client
-│   │   └── schema.ts              ← products, documents, chunks, sessions, messages
+│   │   ├── index.ts                 ← Drizzle client initialization
+│   │   └── schema.ts               ← All 5 tables + relations
+│   │
 │   ├── flow/
-│   │   ├── controller.ts           ← Testimonial injection
-│   │   ├── scorer.ts               ← Intent + profile detection
-│   │   └── stages.ts               ← Stage transitions
-│   ├── obs/
-│   │   └── logger.ts               ← Pino structured logging
+│   │   ├── stages.ts                ← Stage transition rules (deterministic)
+│   │   ├── scorer.ts                ← Intent, skin profile, pain points, objections
+│   │   └── controller.ts            ← Testimonial injection logic
+│   │
 │   ├── prompts/
-│   │   ├── knowledge.ts            ← Seed data only (not used at runtime)
-│   │   ├── system.ts               ← System prompt (products + RAG)
-│   │   └── templates.ts            ← Stage-specific instructions
+│   │   ├── system.ts                ← System prompt builder (products + RAG)
+│   │   ├── templates.ts             ← Stage-specific AI instructions
+│   │   └── knowledge.ts             ← Seed data only (not used at runtime)
+│   │
 │   ├── rag/
-│   │   ├── embeddings.ts           ← OpenAI text-embedding-3-small
-│   │   ├── ingest.ts               ← Chunk + embed + store
-│   │   └── retriever.ts            ← pgvector similarity search
+│   │   ├── embeddings.ts            ← OpenAI text-embedding-3-small wrapper
+│   │   ├── ingest.ts                ← Chunk text + embed + store in DB
+│   │   └── retriever.ts             ← Cosine similarity search via pgvector
+│   │
 │   ├── safety/
-│   │   ├── guardrails.ts
-│   │   └── sanitize.ts
-│   └── store/
-│       └── session.ts              ← PostgreSQL session persistence
+│   │   ├── sanitize.ts              ← Input sanitization (length, injection)
+│   │   └── guardrails.ts            ← Output violation scanning + fallbacks
+│   │
+│   ├── store/
+│   │   └── session.ts               ← Session CRUD (PostgreSQL-backed)
+│   │
+│   └── obs/
+│       └── logger.ts                ← Pino structured JSON logger
+│
 └── types/
-    └── chat.ts
+    └── chat.ts                      ← TypeScript types + Zod schemas
 ```
 
 ---
 
 ## Environment Variables
 
-| Variable         | Required | Description                        |
-| ---------------- | -------- | ---------------------------------- |
-| `OPENAI_API_KEY` | ✅       | OpenAI API key (chat + embeddings) |
-| `DATABASE_URL`   | ✅       | PostgreSQL URL                     |
-| `LOG_LEVEL`      | ❌       | Pino log level (default: `info`)   |
+| Variable         | Required | Description                                                                                          |
+| ---------------- | -------- | ---------------------------------------------------------------------------------------------------- |
+| `OPENAI_API_KEY` | ✅ Yes   | OpenAI API key for chat (gpt-4o-mini) and embeddings (text-embedding-3-small)                        |
+| `DATABASE_URL`   | ✅ Yes   | PostgreSQL connection string. Default: `postgresql://postgres:postgres@localhost:5432/sales_chatbot` |
+| `LOG_LEVEL`      | ❌ No    | Pino log level. Options: trace, debug, info, warn, error. Default: `info`                            |
 
 ## Scripts
 
-| Script                | Description               |
-| --------------------- | ------------------------- |
-| `bun run dev`         | Start development server  |
-| `bun run build`       | Production build          |
-| `bun run db:generate` | Generate migration        |
-| `bun run db:migrate`  | Run migrations            |
-| `bun run db:push`     | Push schema to PostgreSQL |
-| `bun run db:studio`   | Open Drizzle Studio GUI   |
+| Script                | Description                                      |
+| --------------------- | ------------------------------------------------ |
+| `bun run dev`         | Start Next.js development server with hot reload |
+| `bun run build`       | Create optimized production build                |
+| `bun run start`       | Start production server                          |
+| `bun run lint`        | Run ESLint                                       |
+| `bun run db:generate` | Generate Drizzle migration files                 |
+| `bun run db:migrate`  | Run pending migrations                           |
+| `bun run db:push`     | Push schema directly to database (dev)           |
+| `bun run db:studio`   | Open Drizzle Studio database GUI                 |
 
 ---
 
-## Future Improvements
+## Contributing / Future Improvements
 
-> Items to implement in the next development cycle:
+This project is open to contributions. Here are the planned improvements:
 
-### 🔴 Redis Caching
+### 🔴 Priority: Redis Caching Layer
 
-- Cache `products` table query (called every turn, data rarely changes)
-- Cache session reads (reduce DB round-trips)
-- Cache RAG embeddings for frequently asked queries
+The `products` table is queried on **every chat turn** — same data, rarely changes. Adding Redis would cache:
 
-### 🔴 Rate Limiting
+- Product list (invalidate on product update)
+- Session reads (reduce DB round-trips per turn)
+- Embedding results for common queries
 
-- Re-implement rate limiting with Redis (removed during migration)
-- Per-IP and per-session limits to prevent abuse
+### 🔴 Priority: Rate Limiting
 
-### 🟡 AI Tool Calling (Function Calling)
+Rate limiting was removed during the Redis → PostgreSQL migration. Needs to be re-implemented:
 
-- Give the AI **tools** to call product APIs directly:
-  - `get_product_list()` — browse available products
-  - `get_product_detail(id)` — get full product info
-  - `compare_products(id1, id2)` — side-by-side comparison
-- Enables multi-product support without sending all products in every prompt
-- More natural conversation: AI decides when it needs product info
+- Per-IP request throttling
+- Per-session turn limits (currently hardcoded at 20 in guardrails)
+- Could use Redis or a simple PostgreSQL counter
 
-### 🟡 Multi-Product Support
+### 🟡 Feature: AI Tool Calling (Function Calling)
 
-- Currently optimized for a single product
-- Scale the products table and use tool calling or RAG for product selection
+Instead of injecting all products in every prompt, give the AI tools:
 
-### 🟢 Analytics Dashboard
+- `get_product_list()` — browse available products
+- `get_product_detail(productId)` — fetch full product info
+- `compare_products(id1, id2)` — side-by-side comparison
 
-- Token usage tracking per session
-- Stage distribution analysis
-- Conversion rate (reaching closing/penutup stage)
+This would make multi-product support more scalable and reduce prompt size.
+
+### 🟡 Feature: Multi-Product Support
+
+Currently the system is optimized for a single product. Scaling to many products would benefit from:
+
+- Tool calling (so the AI queries only relevant products)
+- Product similarity search (vector-based product matching)
+- Product categories and filtering
+
+### 🟢 Feature: Analytics Dashboard
+
+- Token usage tracking per session and aggregate
+- Stage distribution (how many conversations reach closing?)
+- Conversion funnel analysis
+- Average conversation length
+
+### 🟢 Feature: Admin UI for Products
+
+- Edit product details (price, BPOM, etc.) from the Knowledge Base tab
+- Product CRUD with inline editing
+- Bulk import/export
 
 ---
 

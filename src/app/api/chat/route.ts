@@ -20,6 +20,7 @@ import {
   getOrCreateSession,
   updateSession,
   addTokenUsage,
+  saveAssistantMessage,
   recordError,
   isCircuitOpen,
   resetCircuit,
@@ -154,22 +155,19 @@ export async function POST(request: NextRequest) {
       const recentMessages = allMessages.slice(-SLIDING_WINDOW_SIZE);
 
       const summaryText = olderMessages
-        .map(
-          (m) =>
-            `${m.role === "user" ? "User" : "AI"}: ${m.content.slice(0, 100)}`,
-        )
+        .map((m) => `${m.role === "user" ? "User" : "AI"}: ${m.content}`)
         .join(" | ");
 
       // Update session summary for developer prompt context
       await updateSession(sessionId, {
-        summary: `Ringkasan percakapan sebelumnya: ${summaryText.slice(0, 300)}`,
+        summary: `Ringkasan percakapan sebelumnya: ${summaryText}`,
       });
 
       // Inject summary as first message + recent window
       messagesForModel = [
         {
           role: "user" as const,
-          content: `[Konteks sebelumnya: ${summaryText.slice(0, 300)}]`,
+          content: `[Konteks sebelumnya: ${summaryText}]`,
         },
         ...recentMessages.map((m) => ({
           role: m.role as "user" | "assistant",
@@ -294,8 +292,16 @@ export async function POST(request: NextRequest) {
             };
 
             await addTokenUsage(sessionId, turnUsage);
+
+            // Save assistant message with prompt snapshot + token data
+            await saveAssistantMessage(sessionId, fullResponse, {
+              systemPrompt: systemPrompt,
+              developerPrompt: developerPrompt,
+              inputTokens,
+              outputTokens,
+            });
+
             const finalSession = await updateSession(sessionId, {
-              messages: [...freshSession.messages, assistantMsg],
               summary: fullResponse.slice(0, 200),
             });
 

@@ -1,12 +1,12 @@
 "use client";
 
-import { Sparkles, User, MessageSquare, BookOpen } from "lucide-react";
+import { Sparkles, User, MessageSquare, BookOpen, History } from "lucide-react";
 
 interface HeaderProps {
   sessionId: string;
   onNewSession: () => void;
-  activeTab: "chat" | "knowledge";
-  onTabChange: (tab: "chat" | "knowledge") => void;
+  activeTab: "chat" | "knowledge" | "history";
+  onTabChange: (tab: "chat" | "knowledge" | "history") => void;
 }
 
 export default function Header({
@@ -37,6 +37,13 @@ export default function Header({
         >
           <MessageSquare size={14} />
           Live Chat
+        </button>
+        <button
+          className={`nav-link ${activeTab === "history" ? "active" : ""}`}
+          onClick={() => onTabChange("history")}
+        >
+          <History size={14} />
+          History
         </button>
         <button
           className={`nav-link ${activeTab === "knowledge" ? "active" : ""}`}

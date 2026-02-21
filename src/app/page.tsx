@@ -6,6 +6,7 @@ import Header from "@/components/Header";
 import ChatArea from "@/components/ChatArea";
 import DebugPanel from "@/components/DebugPanel";
 import KnowledgePanel from "@/components/KnowledgePanel";
+import HistoryPanel from "@/components/HistoryPanel";
 import type { ChatMessage, StreamMetadata } from "@/types/chat";
 
 function createInitialMessage(): ChatMessage {
@@ -27,7 +28,9 @@ export default function Home() {
   const [error, setError] = useState<string | null>(null);
   const [showQuickReplies, setShowQuickReplies] = useState(true);
   const [mounted, setMounted] = useState(false);
-  const [activeTab, setActiveTab] = useState<"chat" | "knowledge">("chat");
+  const [activeTab, setActiveTab] = useState<"chat" | "knowledge" | "history">(
+    "chat",
+  );
 
   // Initialize client-only values after hydration
   useEffect(() => {
@@ -165,7 +168,7 @@ export default function Home() {
         onTabChange={setActiveTab}
       />
       <main className="main-content">
-        {activeTab === "chat" ? (
+        {activeTab === "chat" && (
           <>
             <ChatArea
               messages={messages}
@@ -181,9 +184,9 @@ export default function Home() {
             />
             <DebugPanel metadata={metadata} />
           </>
-        ) : (
-          <KnowledgePanel />
         )}
+        {activeTab === "knowledge" && <KnowledgePanel />}
+        {activeTab === "history" && <HistoryPanel />}
       </main>
     </div>
   );
