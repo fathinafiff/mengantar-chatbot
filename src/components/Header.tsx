@@ -1,13 +1,20 @@
 "use client";
 
-import { Sparkles, User } from "lucide-react";
+import { Sparkles, User, MessageSquare, BookOpen } from "lucide-react";
 
 interface HeaderProps {
   sessionId: string;
   onNewSession: () => void;
+  activeTab: "chat" | "knowledge";
+  onTabChange: (tab: "chat" | "knowledge") => void;
 }
 
-export default function Header({ sessionId, onNewSession }: HeaderProps) {
+export default function Header({
+  sessionId,
+  onNewSession,
+  activeTab,
+  onTabChange,
+}: HeaderProps) {
   return (
     <header className="header">
       <div className="header-left">
@@ -22,6 +29,23 @@ export default function Header({ sessionId, onNewSession }: HeaderProps) {
           </div>
         </div>
       </div>
+
+      <nav className="header-nav">
+        <button
+          className={`nav-link ${activeTab === "chat" ? "active" : ""}`}
+          onClick={() => onTabChange("chat")}
+        >
+          <MessageSquare size={14} />
+          Live Chat
+        </button>
+        <button
+          className={`nav-link ${activeTab === "knowledge" ? "active" : ""}`}
+          onClick={() => onTabChange("knowledge")}
+        >
+          <BookOpen size={14} />
+          Knowledge Base
+        </button>
+      </nav>
 
       <div className="header-right">
         <button className="icon-btn" title="New Session" onClick={onNewSession}>

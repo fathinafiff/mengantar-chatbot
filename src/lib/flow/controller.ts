@@ -1,7 +1,31 @@
 // ─── Flow Controller: Orchestrates deterministic state updates ─────────
 
 import type { SessionState } from "@/types/chat";
-import { PRODUCT } from "@/lib/prompts/knowledge";
+
+/**
+ * Testimonial matching keywords (decoupled from knowledge.ts).
+ * knowledge.ts is only used for initial seeding into the database.
+ */
+const TESTIMONIAL_KEYWORDS = {
+  amanda: [
+    "jerawat meradang",
+    "meradang",
+    "kemerahan",
+    "redness",
+    "merah",
+    "sakit",
+    "inflamasi",
+  ],
+  silmi: [
+    "acne prone",
+    "jerawat jangka panjang",
+    "sering jerawatan",
+    "berulang",
+    "scrub",
+    "cocok",
+    "lama",
+  ],
+};
 
 /**
  * Check if we should inject a testimonial at this point.
@@ -23,11 +47,11 @@ export function selectTestimoni(
 ): "amanda" | "silmi" | null {
   const joinedPains = painPoints.join(" ").toLowerCase();
 
-  const amandaMatch = PRODUCT.testimonials.amanda.matchPainPoints.some((kw) =>
+  const amandaMatch = TESTIMONIAL_KEYWORDS.amanda.some((kw) =>
     joinedPains.includes(kw),
   );
 
-  const silmiMatch = PRODUCT.testimonials.silmi.matchPainPoints.some((kw) =>
+  const silmiMatch = TESTIMONIAL_KEYWORDS.silmi.some((kw) =>
     joinedPains.includes(kw),
   );
 

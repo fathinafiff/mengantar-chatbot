@@ -9,9 +9,12 @@ import {
   FALLBACK_MESSAGES,
   getCorrectionPrompt,
 } from "@/lib/safety/guardrails";
-import { checkRateLimit } from "@/lib/obs/ratelimit";
+
 import { logger, logRequest } from "@/lib/obs/logger";
-import { buildSystemPrompt } from "@/lib/prompts/system";
+import {
+  buildSystemPrompt,
+  formatProductsForPrompt,
+} from "@/lib/prompts/system";
 import { buildDeveloperPrompt } from "@/lib/prompts/templates";
 import {
   getOrCreateSession,
@@ -28,10 +31,16 @@ import {
   extractObjections,
 } from "@/lib/flow/scorer";
 import { determineNextStage } from "@/lib/flow/stages";
+import { db } from "@/lib/db";
+import {
+  retrieveRelevantChunks,
+  formatChunksAsContext,
+} from "@/lib/rag/retriever";
 
 const MODEL_NAME = "gpt-4o-mini";
 const MAX_OUTPUT_TOKENS = 280;
 const TEMPERATURE = 0.4;
+const SLIDING_WINDOW_SIZE = 6; // Keep last 6 messages (3 turns)
 
 export async function POST(request: NextRequest) {
   const startTime = Date.now();
@@ -58,17 +67,6 @@ export async function POST(request: NextRequest) {
 
     // ─── Load Session ──────────────────────────────────────────────
     const session = await getOrCreateSession(sessionId);
-
-    // ─── Rate Limit ────────────────────────────────────────────────
-    const ip =
-      request.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ||
-      request.headers.get("x-real-ip") ||
-      "unknown";
-
-    const rateCheck = await checkRateLimit(ip, session.turnCount);
-    if (!rateCheck.allowed) {
-      return NextResponse.json({ error: rateCheck.message }, { status: 429 });
-    }
 
     // ─── Circuit Breaker ───────────────────────────────────────────
     if (await isCircuitOpen(sessionId)) {
@@ -108,14 +106,82 @@ export async function POST(request: NextRequest) {
 
     // ─── Build Prompts ─────────────────────────────────────────────
     const freshSession = await getOrCreateSession(sessionId);
-    const systemPrompt = buildSystemPrompt();
+
+    // Structured product data from products table (source of truth)
+    let productsText: string | undefined;
+    try {
+      if (db) {
+        const { products } = await import("@/lib/db/schema");
+        const allProducts = await db.select().from(products);
+        if (allProducts.length > 0) {
+          productsText = formatProductsForPrompt(
+            allProducts.map((p) => ({
+              ...p,
+              keyIngredients: (p.keyIngredients as string[]) ?? [],
+              benefits: (p.benefits as string[]) ?? [],
+              usage: (p.usage as string[]) ?? [],
+            })),
+          );
+        }
+      }
+    } catch (err) {
+      logger.warn({ err }, "Failed to load products from DB");
+    }
+
+    // RAG: retrieve relevant knowledge chunks (supplementary)
+    let ragContext: string | undefined;
+    try {
+      if (db) {
+        const chunks = await retrieveRelevantChunks(userMessage, 5);
+        if (chunks.length > 0) {
+          ragContext = formatChunksAsContext(chunks);
+        }
+      }
+    } catch (err) {
+      logger.warn({ err }, "RAG retrieval failed");
+    }
+
+    const systemPrompt = buildSystemPrompt(productsText, ragContext);
     const developerPrompt = buildDeveloperPrompt(freshSession);
 
-    // Build message history for the model
-    const messagesForModel = freshSession.messages.map((m) => ({
-      role: m.role as "user" | "assistant",
-      content: m.content,
-    }));
+    // Sliding window: keep only last N messages to reduce token usage
+    const allMessages = freshSession.messages;
+    let messagesForModel: { role: "user" | "assistant"; content: string }[];
+
+    if (allMessages.length > SLIDING_WINDOW_SIZE) {
+      // Summarize older messages into context
+      const olderMessages = allMessages.slice(0, -SLIDING_WINDOW_SIZE);
+      const recentMessages = allMessages.slice(-SLIDING_WINDOW_SIZE);
+
+      const summaryText = olderMessages
+        .map(
+          (m) =>
+            `${m.role === "user" ? "User" : "AI"}: ${m.content.slice(0, 100)}`,
+        )
+        .join(" | ");
+
+      // Update session summary for developer prompt context
+      await updateSession(sessionId, {
+        summary: `Ringkasan percakapan sebelumnya: ${summaryText.slice(0, 300)}`,
+      });
+
+      // Inject summary as first message + recent window
+      messagesForModel = [
+        {
+          role: "user" as const,
+          content: `[Konteks sebelumnya: ${summaryText.slice(0, 300)}]`,
+        },
+        ...recentMessages.map((m) => ({
+          role: m.role as "user" | "assistant",
+          content: m.content,
+        })),
+      ];
+    } else {
+      messagesForModel = allMessages.map((m) => ({
+        role: m.role as "user" | "assistant",
+        content: m.content,
+      }));
+    }
 
     // ─── Stream with Vercel AI SDK ─────────────────────────────────
     try {

@@ -5,6 +5,7 @@ import { v4 as uuidv4 } from "uuid";
 import Header from "@/components/Header";
 import ChatArea from "@/components/ChatArea";
 import DebugPanel from "@/components/DebugPanel";
+import KnowledgePanel from "@/components/KnowledgePanel";
 import type { ChatMessage, StreamMetadata } from "@/types/chat";
 
 function createInitialMessage(): ChatMessage {
@@ -26,6 +27,7 @@ export default function Home() {
   const [error, setError] = useState<string | null>(null);
   const [showQuickReplies, setShowQuickReplies] = useState(true);
   const [mounted, setMounted] = useState(false);
+  const [activeTab, setActiveTab] = useState<"chat" | "knowledge">("chat");
 
   // Initialize client-only values after hydration
   useEffect(() => {
@@ -156,21 +158,32 @@ export default function Home() {
 
   return (
     <div className="app-container">
-      <Header sessionId={sessionId} onNewSession={handleNewSession} />
+      <Header
+        sessionId={sessionId}
+        onNewSession={handleNewSession}
+        activeTab={activeTab}
+        onTabChange={setActiveTab}
+      />
       <main className="main-content">
-        <ChatArea
-          messages={messages}
-          streamingContent={streamingContent}
-          isLoading={isLoading}
-          inputValue={inputValue}
-          sessionId={sessionId}
-          onInputChange={setInputValue}
-          onSend={handleSend}
-          onEndSession={handleNewSession}
-          showQuickReplies={showQuickReplies}
-          error={error}
-        />
-        <DebugPanel metadata={metadata} />
+        {activeTab === "chat" ? (
+          <>
+            <ChatArea
+              messages={messages}
+              streamingContent={streamingContent}
+              isLoading={isLoading}
+              inputValue={inputValue}
+              sessionId={sessionId}
+              onInputChange={setInputValue}
+              onSend={handleSend}
+              onEndSession={handleNewSession}
+              showQuickReplies={showQuickReplies}
+              error={error}
+            />
+            <DebugPanel metadata={metadata} />
+          </>
+        ) : (
+          <KnowledgePanel />
+        )}
       </main>
     </div>
   );

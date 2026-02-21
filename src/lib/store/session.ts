@@ -1,135 +1,148 @@
-// ─── Session Store (Redis with In-Memory Fallback) ────────────────────
+// ─── Session Store (PostgreSQL) ───────────────────────────────────────
 
-import { Redis } from "@upstash/redis";
-import type { SessionState, TokenUsage } from "@/types/chat";
+import { eq, asc } from "drizzle-orm";
+import { getDb } from "@/lib/db";
+import { sessions, messages } from "@/lib/db/schema";
+import type { SessionState, ChatMessage, TokenUsage } from "@/types/chat";
 import { logger } from "@/lib/obs/logger";
 
-const SESSION_TTL_SECONDS = 30 * 60; // 30 minutes
 const CIRCUIT_WINDOW_MS = 2 * 60 * 1000; // 2 minutes
 const CIRCUIT_THRESHOLD = 2;
 const CIRCUIT_COOLDOWN_MS = 60 * 1000; // 1 minute
 
-// ─── Redis client (optional – falls back to in-memory) ─────────────────
+// ─── Helpers ───────────────────────────────────────────────────────────
 
-let redis: Redis | null = null;
-
-try {
-  if (
-    process.env.UPSTASH_REDIS_REST_URL &&
-    process.env.UPSTASH_REDIS_REST_TOKEN
-  ) {
-    redis = new Redis({
-      url: process.env.UPSTASH_REDIS_REST_URL,
-      token: process.env.UPSTASH_REDIS_REST_TOKEN,
-    });
-    logger.info("Redis session store initialized");
-  } else {
-    logger.warn("No Upstash credentials – using in-memory session store");
-  }
-} catch (err) {
-  logger.error({ err }, "Failed to initialize Redis");
-}
-
-// ─── In-Memory Fallback ────────────────────────────────────────────────
-
-const memoryStore = new Map<string, SessionState>();
-
-// Cleanup stale sessions every 5 min
-if (typeof setInterval !== "undefined") {
-  setInterval(
-    () => {
-      const now = Date.now();
-      for (const [id, s] of memoryStore) {
-        if (now - s.lastActiveAt > SESSION_TTL_SECONDS * 1000) {
-          memoryStore.delete(id);
-        }
-      }
-    },
-    5 * 60 * 1000,
-  );
-}
-
-// ─── Key helpers ───────────────────────────────────────────────────────
-
-function redisKey(sessionId: string) {
-  return `session:${sessionId}`;
-}
-
-function createBlankSession(id: string): SessionState {
+function rowToSessionState(
+  row: typeof sessions.$inferSelect,
+  msgs: ChatMessage[],
+): SessionState {
   return {
-    stage: "sapa",
-    intentScore: 0,
-    skinProfile: "unknown",
-    painPoints: [],
-    objections: [],
-    summary: "",
-    totalTokens: 0,
-    errorCount: 0,
-    messages: [],
-    turnCount: 0,
-    lastTurnUsage: { inputTokens: 0, outputTokens: 0, totalTokens: 0 },
-    sessionUsageTotal: { inputTokens: 0, outputTokens: 0, totalTokens: 0 },
-    createdAt: Date.now(),
-    lastActiveAt: Date.now(),
-    lastErrorAt: 0,
-    circuitOpen: false,
-    lastRequestId: null,
-    lastResponse: null,
+    stage: row.stage as SessionState["stage"],
+    intentScore: row.intentScore,
+    skinProfile: row.skinProfile as SessionState["skinProfile"],
+    painPoints: (row.painPoints as string[]) ?? [],
+    objections: (row.objections as string[]) ?? [],
+    summary: row.summary ?? "",
+    totalTokens: row.totalTokens,
+    errorCount: row.errorCount,
+    messages: msgs,
+    turnCount: row.turnCount,
+    lastTurnUsage: (row.lastTurnUsage as TokenUsage) ?? {
+      inputTokens: 0,
+      outputTokens: 0,
+      totalTokens: 0,
+    },
+    sessionUsageTotal: (row.sessionUsageTotal as TokenUsage) ?? {
+      inputTokens: 0,
+      outputTokens: 0,
+      totalTokens: 0,
+    },
+    createdAt: row.createdAt.getTime(),
+    lastActiveAt: row.lastActiveAt.getTime(),
+    lastErrorAt: row.lastErrorAt ?? 0,
+    circuitOpen: row.circuitOpen,
+    lastRequestId: row.lastRequestId ?? null,
+    lastResponse: row.lastResponse ?? null,
   };
 }
 
 // ─── Public API ────────────────────────────────────────────────────────
 
 export async function getSession(id: string): Promise<SessionState | null> {
-  if (redis) {
-    try {
-      const data = await redis.get<SessionState>(redisKey(id));
-      return data ?? null;
-    } catch (err) {
-      logger.error(
-        { err, sessionId: id },
-        "Redis GET failed, falling back to memory",
-      );
-    }
-  }
-  return memoryStore.get(id) ?? null;
+  const db = getDb();
+
+  const [row] = await db
+    .select()
+    .from(sessions)
+    .where(eq(sessions.id, id))
+    .limit(1);
+
+  if (!row) return null;
+
+  const msgs = await db
+    .select()
+    .from(messages)
+    .where(eq(messages.sessionId, id))
+    .orderBy(asc(messages.createdAt));
+
+  const chatMessages: ChatMessage[] = msgs.map((m) => ({
+    role: m.role as "user" | "assistant",
+    content: m.content,
+    timestamp: m.createdAt.getTime(),
+  }));
+
+  return rowToSessionState(row, chatMessages);
 }
 
 export async function getOrCreateSession(id: string): Promise<SessionState> {
   const existing = await getSession(id);
   if (existing) return existing;
-  const fresh = createBlankSession(id);
-  await saveSession(id, fresh);
-  return fresh;
-}
 
-export async function saveSession(
-  id: string,
-  state: SessionState,
-): Promise<void> {
-  state.lastActiveAt = Date.now();
-  if (redis) {
-    try {
-      await redis.set(redisKey(id), state, { ex: SESSION_TTL_SECONDS });
-      return;
-    } catch (err) {
-      logger.error(
-        { err, sessionId: id },
-        "Redis SET failed, falling back to memory",
-      );
-    }
-  }
-  memoryStore.set(id, state);
+  const db = getDb();
+
+  const [row] = await db.insert(sessions).values({ id }).returning();
+
+  logger.info({ sessionId: id }, "New session created in DB");
+
+  return rowToSessionState(row, []);
 }
 
 export async function updateSession(
   id: string,
   patch: Partial<SessionState>,
 ): Promise<SessionState> {
-  const session = await getOrCreateSession(id);
-  Object.assign(session, patch, { lastActiveAt: Date.now() });
-  await saveSession(id, session);
-  return session;
+  const db = getDb();
+
+  // Build the DB update object from the patch
+  const dbPatch: Record<string, unknown> = {
+    lastActiveAt: new Date(),
+  };
+
+  if (patch.stage !== undefined) dbPatch.stage = patch.stage;
+  if (patch.intentScore !== undefined) dbPatch.intentScore = patch.intentScore;
+  if (patch.skinProfile !== undefined) dbPatch.skinProfile = patch.skinProfile;
+  if (patch.painPoints !== undefined) dbPatch.painPoints = patch.painPoints;
+  if (patch.objections !== undefined) dbPatch.objections = patch.objections;
+  if (patch.summary !== undefined) dbPatch.summary = patch.summary;
+  if (patch.turnCount !== undefined) dbPatch.turnCount = patch.turnCount;
+  if (patch.totalTokens !== undefined) dbPatch.totalTokens = patch.totalTokens;
+  if (patch.lastTurnUsage !== undefined)
+    dbPatch.lastTurnUsage = patch.lastTurnUsage;
+  if (patch.sessionUsageTotal !== undefined)
+    dbPatch.sessionUsageTotal = patch.sessionUsageTotal;
+  if (patch.errorCount !== undefined) dbPatch.errorCount = patch.errorCount;
+  if (patch.circuitOpen !== undefined) dbPatch.circuitOpen = patch.circuitOpen;
+  if (patch.lastErrorAt !== undefined) dbPatch.lastErrorAt = patch.lastErrorAt;
+  if (patch.lastRequestId !== undefined)
+    dbPatch.lastRequestId = patch.lastRequestId;
+  if (patch.lastResponse !== undefined)
+    dbPatch.lastResponse = patch.lastResponse;
+
+  await db.update(sessions).set(dbPatch).where(eq(sessions.id, id));
+
+  // If messages were passed, insert new ones
+  if (patch.messages && patch.messages.length > 0) {
+    // Get existing message count to know which are new
+    const existingMsgs = await db
+      .select()
+      .from(messages)
+      .where(eq(messages.sessionId, id));
+
+    const newMessages = patch.messages.slice(existingMsgs.length);
+
+    if (newMessages.length > 0) {
+      await db.insert(messages).values(
+        newMessages.map((m) => ({
+          sessionId: id,
+          role: m.role,
+          content: m.content,
+          createdAt: new Date(m.timestamp),
+        })),
+      );
+    }
+  }
+
+  return (await getSession(id))!;
 }
 
 export async function addTokenUsage(
@@ -137,16 +150,19 @@ export async function addTokenUsage(
   turnUsage: TokenUsage,
 ): Promise<SessionState> {
   const session = await getOrCreateSession(id);
-  session.lastTurnUsage = turnUsage;
-  session.sessionUsageTotal = {
+
+  const newTotal: TokenUsage = {
     inputTokens: session.sessionUsageTotal.inputTokens + turnUsage.inputTokens,
     outputTokens:
       session.sessionUsageTotal.outputTokens + turnUsage.outputTokens,
     totalTokens: session.sessionUsageTotal.totalTokens + turnUsage.totalTokens,
   };
-  session.totalTokens = session.sessionUsageTotal.totalTokens;
-  await saveSession(id, session);
-  return session;
+
+  return updateSession(id, {
+    lastTurnUsage: turnUsage,
+    sessionUsageTotal: newTotal,
+    totalTokens: newTotal.totalTokens,
+  });
 }
 
 // ─── Circuit Breaker ───────────────────────────────────────────────────
@@ -155,19 +171,19 @@ export async function recordError(id: string): Promise<SessionState> {
   const session = await getOrCreateSession(id);
   const now = Date.now();
 
+  let errorCount = session.errorCount;
   if (now - session.lastErrorAt > CIRCUIT_WINDOW_MS) {
-    session.errorCount = 0;
+    errorCount = 0;
   }
+  errorCount++;
 
-  session.errorCount++;
-  session.lastErrorAt = now;
+  const circuitOpen = errorCount >= CIRCUIT_THRESHOLD;
 
-  if (session.errorCount >= CIRCUIT_THRESHOLD) {
-    session.circuitOpen = true;
-  }
-
-  await saveSession(id, session);
-  return session;
+  return updateSession(id, {
+    errorCount,
+    lastErrorAt: now,
+    circuitOpen,
+  });
 }
 
 export async function isCircuitOpen(id: string): Promise<boolean> {
@@ -175,9 +191,10 @@ export async function isCircuitOpen(id: string): Promise<boolean> {
   if (!session || !session.circuitOpen) return false;
 
   if (Date.now() - session.lastErrorAt > CIRCUIT_COOLDOWN_MS) {
-    session.circuitOpen = false;
-    session.errorCount = 0;
-    await saveSession(id, session);
+    await updateSession(id, {
+      circuitOpen: false,
+      errorCount: 0,
+    });
     return false;
   }
 
@@ -187,8 +204,9 @@ export async function isCircuitOpen(id: string): Promise<boolean> {
 export async function resetCircuit(id: string): Promise<void> {
   const session = await getSession(id);
   if (session) {
-    session.circuitOpen = false;
-    session.errorCount = 0;
-    await saveSession(id, session);
+    await updateSession(id, {
+      circuitOpen: false,
+      errorCount: 0,
+    });
   }
 }
