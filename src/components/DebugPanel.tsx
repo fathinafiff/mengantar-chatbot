@@ -1,5 +1,12 @@
 "use client";
 
+import {
+  BarChart3,
+  CheckCircle,
+  XCircle,
+  Shield,
+  Lightbulb,
+} from "lucide-react";
 import type { StreamMetadata } from "@/types/chat";
 import { STAGE_LABELS, STAGES } from "@/types/chat";
 
@@ -40,9 +47,7 @@ export default function DebugPanel({ metadata }: DebugPanelProps) {
       {/* Header */}
       <div className="debug-header">
         <div className="debug-header-title">
-          <span className="material-symbols-outlined text-primary">
-            analytics
-          </span>
+          <BarChart3 size={18} className="text-primary" />
           <h4>Session Diagnostics</h4>
         </div>
         <p className="debug-header-sub">
@@ -133,11 +138,11 @@ export default function DebugPanel({ metadata }: DebugPanelProps) {
           <div className="integrity-grid">
             <div className="integrity-row">
               <div className="integrity-left">
-                <span
-                  className={`material-symbols-outlined text-sm ${flowActive ? "text-green" : "text-red"}`}
-                >
-                  {flowActive ? "check_circle" : "error"}
-                </span>
+                {flowActive ? (
+                  <CheckCircle size={16} className="text-green" />
+                ) : (
+                  <XCircle size={16} className="text-red" />
+                )}
                 <span className="integrity-label">Flow Controller</span>
               </div>
               <span
@@ -148,11 +153,10 @@ export default function DebugPanel({ metadata }: DebugPanelProps) {
             </div>
             <div className="integrity-row">
               <div className="integrity-left">
-                <span
-                  className={`material-symbols-outlined text-sm ${guardrailsActive ? "text-green" : "text-red"}`}
-                >
-                  {guardrailsActive ? "shield" : "shield"}
-                </span>
+                <Shield
+                  size={16}
+                  className={guardrailsActive ? "text-green" : "text-red"}
+                />
                 <span className="integrity-label">Guardrails</span>
               </div>
               <span
@@ -168,7 +172,17 @@ export default function DebugPanel({ metadata }: DebugPanelProps) {
       {/* Bottom tip */}
       <div className="debug-footer">
         <div className="observation-tip">
-          <p className="tip-title">Observation Tip</p>
+          <p className="tip-title">
+            <Lightbulb
+              size={14}
+              style={{
+                display: "inline",
+                verticalAlign: "middle",
+                marginRight: 4,
+              }}
+            />
+            Observation Tip
+          </p>
           <p className="tip-text">
             Monitor Intent Score closely during consultation stages to ensure
             model accuracy.

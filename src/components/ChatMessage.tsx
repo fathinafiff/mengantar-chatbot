@@ -1,5 +1,7 @@
 "use client";
 
+import { Bot, User } from "lucide-react";
+
 interface ChatMessageProps {
   role: "user" | "assistant";
   content: string;
@@ -22,7 +24,7 @@ export default function ChatMessage({
     return (
       <div className="message-row ai">
         <div className="message-avatar ai">
-          <span className="material-symbols-outlined text-lg">smart_toy</span>
+          <Bot size={18} />
         </div>
         <div className="message-content-wrapper">
           <span className="message-label">ERHA AI Assistant</span>
@@ -56,7 +58,7 @@ export default function ChatMessage({
         <span className="message-time">{timeStr}</span>
       </div>
       <div className="message-avatar user">
-        <span className="material-symbols-outlined text-lg">person</span>
+        <User size={18} />
       </div>
     </div>
   );

@@ -14,6 +14,7 @@
     "@upstash/ratelimit": "^2.0.8",
     "@upstash/redis": "^1.36.2",
     "ai": "^6.0.97",
+    "lucide-react": "^0.575.0",
     "next": "16.1.6",
     "pino": "^10.3.1",
     "react": "19.2.3",

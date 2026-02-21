@@ -1,6 +1,7 @@
 "use client";
 
 import { useRef, useEffect } from "react";
+import { Bot, History, AlertTriangle, Send } from "lucide-react";
 import ChatMessage from "./ChatMessage";
 import TypingIndicator from "./TypingIndicator";
 import QuickReplies from "./QuickReplies";
@@ -64,7 +65,7 @@ export default function ChatArea({
         <div className="chat-header-left">
           <div className="chat-header-avatar">
             <div className="ai-avatar-md">
-              <span className="material-symbols-outlined">smart_toy</span>
+              <Bot size={20} />
             </div>
             <div className="avatar-status-dot" />
           </div>
@@ -80,7 +81,7 @@ export default function ChatArea({
         </div>
         <div className="chat-header-actions">
           <button className="btn-secondary" onClick={onEndSession}>
-            <span className="material-symbols-outlined text-sm">history</span>
+            <History size={14} />
             Reset
           </button>
           <button className="btn-danger" onClick={onEndSession}>
@@ -116,7 +117,7 @@ export default function ChatArea({
         {/* Error */}
         {error && (
           <div className="error-banner">
-            <span className="material-symbols-outlined text-sm">warning</span>
+            <AlertTriangle size={14} />
             {error}
           </div>
         )}
@@ -147,7 +148,7 @@ export default function ChatArea({
             className="send-btn"
             disabled={isLoading || !inputValue.trim()}
           >
-            <span className="material-symbols-outlined">send</span>
+            <Send size={20} />
           </button>
         </form>
       </div>

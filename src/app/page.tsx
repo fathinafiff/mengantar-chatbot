@@ -1,33 +1,43 @@
 "use client";
 
-import { useState, useCallback } from "react";
+import { useState, useCallback, useEffect } from "react";
 import { v4 as uuidv4 } from "uuid";
 import Header from "@/components/Header";
 import ChatArea from "@/components/ChatArea";
 import DebugPanel from "@/components/DebugPanel";
 import type { ChatMessage, StreamMetadata } from "@/types/chat";
 
-const INITIAL_MESSAGE: ChatMessage = {
-  role: "assistant",
-  content:
-    "Halo! 👋 Aku di sini untuk bantu kamu soal perawatan kulit berjerawat dan berminyak. Rasanya pasti nggak nyaman ya kalau kulit lagi bermasalah, apalagi kalau sudah coba banyak produk tapi belum nemu yang pas.\n\nCeritain dong, gimana kondisi kulitmu sekarang? Aku dengerin kok! 😊",
-  timestamp: Date.now(),
-};
+function createInitialMessage(): ChatMessage {
+  return {
+    role: "assistant",
+    content:
+      "Halo! 👋 Aku di sini untuk bantu kamu soal perawatan kulit berjerawat dan berminyak. Rasanya pasti nggak nyaman ya kalau kulit lagi bermasalah, apalagi kalau sudah coba banyak produk tapi belum nemu yang pas.\n\nCeritain dong, gimana kondisi kulitmu sekarang? Aku dengerin kok! 😊",
+    timestamp: Date.now(),
+  };
+}
 
 export default function Home() {
-  const [sessionId, setSessionId] = useState(() => uuidv4());
-  const [messages, setMessages] = useState<ChatMessage[]>([INITIAL_MESSAGE]);
+  const [sessionId, setSessionId] = useState("");
+  const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [inputValue, setInputValue] = useState("");
   const [isLoading, setIsLoading] = useState(false);
   const [streamingContent, setStreamingContent] = useState("");
   const [metadata, setMetadata] = useState<StreamMetadata | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [showQuickReplies, setShowQuickReplies] = useState(true);
+  const [mounted, setMounted] = useState(false);
+
+  // Initialize client-only values after hydration
+  useEffect(() => {
+    setSessionId(uuidv4());
+    setMessages([createInitialMessage()]);
+    setMounted(true);
+  }, []);
 
   const handleNewSession = useCallback(() => {
     const newId = uuidv4();
     setSessionId(newId);
-    setMessages([{ ...INITIAL_MESSAGE, timestamp: Date.now() }]);
+    setMessages([createInitialMessage()]);
     setMetadata(null);
     setStreamingContent("");
     setError(null);
