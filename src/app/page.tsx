@@ -1,64 +1,166 @@
-import Image from "next/image";
+"use client";
+
+import { useState, useCallback } from "react";
+import { v4 as uuidv4 } from "uuid";
+import Header from "@/components/Header";
+import ChatArea from "@/components/ChatArea";
+import DebugPanel from "@/components/DebugPanel";
+import type { ChatMessage, StreamMetadata } from "@/types/chat";
+
+const INITIAL_MESSAGE: ChatMessage = {
+  role: "assistant",
+  content:
+    "Halo! 👋 Aku di sini untuk bantu kamu soal perawatan kulit berjerawat dan berminyak. Rasanya pasti nggak nyaman ya kalau kulit lagi bermasalah, apalagi kalau sudah coba banyak produk tapi belum nemu yang pas.\n\nCeritain dong, gimana kondisi kulitmu sekarang? Aku dengerin kok! 😊",
+  timestamp: Date.now(),
+};
 
 export default function Home() {
+  const [sessionId, setSessionId] = useState(() => uuidv4());
+  const [messages, setMessages] = useState<ChatMessage[]>([INITIAL_MESSAGE]);
+  const [inputValue, setInputValue] = useState("");
+  const [isLoading, setIsLoading] = useState(false);
+  const [streamingContent, setStreamingContent] = useState("");
+  const [metadata, setMetadata] = useState<StreamMetadata | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [showQuickReplies, setShowQuickReplies] = useState(true);
+
+  const handleNewSession = useCallback(() => {
+    const newId = uuidv4();
+    setSessionId(newId);
+    setMessages([{ ...INITIAL_MESSAGE, timestamp: Date.now() }]);
+    setMetadata(null);
+    setStreamingContent("");
+    setError(null);
+    setInputValue("");
+    setShowQuickReplies(true);
+  }, []);
+
+  const handleSend = useCallback(
+    async (message: string) => {
+      if (!message.trim() || isLoading) return;
+
+      setError(null);
+      setShowQuickReplies(false);
+      setInputValue("");
+
+      // Add user message
+      const userMsg: ChatMessage = {
+        role: "user",
+        content: message,
+        timestamp: Date.now(),
+      };
+      setMessages((prev) => [...prev, userMsg]);
+      setIsLoading(true);
+      setStreamingContent("");
+
+      const requestId = uuidv4();
+
+      try {
+        const response = await fetch("/api/chat", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            sessionId,
+            message,
+            requestId,
+          }),
+        });
+
+        if (!response.ok) {
+          const errorData = await response.json().catch(() => null);
+          throw new Error(
+            errorData?.error || `Server error: ${response.status}`,
+          );
+        }
+
+        if (!response.body) {
+          throw new Error("No response body");
+        }
+
+        // Read SSE stream
+        const reader = response.body.getReader();
+        const decoder = new TextDecoder();
+        let accumulated = "";
+        let fullContent = "";
+
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+
+          accumulated += decoder.decode(value, { stream: true });
+
+          // Process SSE events
+          const lines = accumulated.split("\n");
+          accumulated = lines.pop() || ""; // Keep incomplete line
+
+          for (const line of lines) {
+            if (line.startsWith("data: ")) {
+              const data = line.slice(6).trim();
+
+              if (data === "[DONE]") {
+                continue;
+              }
+
+              try {
+                const parsed = JSON.parse(data);
+
+                if (parsed.type === "content") {
+                  fullContent += parsed.text;
+                  setStreamingContent(fullContent);
+                } else if (parsed.type === "replace") {
+                  fullContent = parsed.text;
+                  setStreamingContent(fullContent);
+                } else if (parsed.type === "metadata") {
+                  setMetadata(parsed as StreamMetadata);
+                }
+              } catch {
+                // Ignore JSON parse errors for partial chunks
+              }
+            }
+          }
+        }
+
+        // Finalize: move streaming content to messages
+        if (fullContent) {
+          const assistantMsg: ChatMessage = {
+            role: "assistant",
+            content: fullContent,
+            timestamp: Date.now(),
+          };
+          setMessages((prev) => [...prev, assistantMsg]);
+        }
+      } catch (err: unknown) {
+        console.error("Chat error:", err);
+        setError(
+          err instanceof Error
+            ? err.message
+            : "Terjadi kesalahan. Coba lagi ya!",
+        );
+      } finally {
+        setIsLoading(false);
+        setStreamingContent("");
+      }
+    },
+    [sessionId, isLoading],
+  );
+
   return (
-    <div className="flex min-h-screen items-center justify-center bg-zinc-50 font-sans dark:bg-black">
-      <main className="flex min-h-screen w-full max-w-3xl flex-col items-center justify-between py-32 px-16 bg-white dark:bg-black sm:items-start">
-        <Image
-          className="dark:invert"
-          src="/next.svg"
-          alt="Next.js logo"
-          width={100}
-          height={20}
-          priority
+    <div className="app-container">
+      <Header sessionId={sessionId} onNewSession={handleNewSession} />
+      <main className="main-content">
+        <ChatArea
+          messages={messages}
+          streamingContent={streamingContent}
+          isLoading={isLoading}
+          inputValue={inputValue}
+          sessionId={sessionId}
+          onInputChange={setInputValue}
+          onSend={handleSend}
+          onEndSession={handleNewSession}
+          showQuickReplies={showQuickReplies}
+          error={error}
         />
-        <div className="flex flex-col items-center gap-6 text-center sm:items-start sm:text-left">
-          <h1 className="max-w-xs text-3xl font-semibold leading-10 tracking-tight text-black dark:text-zinc-50">
-            To get started, edit the page.tsx file.
-          </h1>
-          <p className="max-w-md text-lg leading-8 text-zinc-600 dark:text-zinc-400">
-            Looking for a starting point or more instructions? Head over to{" "}
-            <a
-              href="https://vercel.com/templates?framework=next.js&utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-              className="font-medium text-zinc-950 dark:text-zinc-50"
-            >
-              Templates
-            </a>{" "}
-            or the{" "}
-            <a
-              href="https://nextjs.org/learn?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-              className="font-medium text-zinc-950 dark:text-zinc-50"
-            >
-              Learning
-            </a>{" "}
-            center.
-          </p>
-        </div>
-        <div className="flex flex-col gap-4 text-base font-medium sm:flex-row">
-          <a
-            className="flex h-12 w-full items-center justify-center gap-2 rounded-full bg-foreground px-5 text-background transition-colors hover:bg-[#383838] dark:hover:bg-[#ccc] md:w-[158px]"
-            href="https://vercel.com/new?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            <Image
-              className="dark:invert"
-              src="/vercel.svg"
-              alt="Vercel logomark"
-              width={16}
-              height={16}
-            />
-            Deploy Now
-          </a>
-          <a
-            className="flex h-12 w-full items-center justify-center rounded-full border border-solid border-black/[.08] px-5 transition-colors hover:border-transparent hover:bg-black/[.04] dark:border-white/[.145] dark:hover:bg-[#1a1a1a] md:w-[158px]"
-            href="https://nextjs.org/docs?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            Documentation
-          </a>
-        </div>
+        <DebugPanel metadata={metadata} />
       </main>
     </div>
   );
