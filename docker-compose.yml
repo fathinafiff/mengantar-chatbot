@@ -1,4 +1,15 @@
 services:
+  web:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    ports:
+      - "3000:3000"
+    depends_on:
+      - db
+    environment:
+      DATABASE_URL: postgresql://postgres:postgres@db:5432/sales_chatbot
+
   db:
     image: pgvector/pgvector:pg16
     restart: unless-stopped
