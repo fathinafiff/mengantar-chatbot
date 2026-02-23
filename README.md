@@ -491,9 +491,3 @@ Currently the system is optimized for a single product. Scaling to many products
 - Edit product details (price, BPOM, etc.) from the Knowledge Base tab
 - Product CRUD with inline editing
 - Bulk import/export
-
----
-
-## License
-
-MIT
